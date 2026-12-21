@@ -19,7 +19,7 @@ device a plugged-in wheel is. No app on the phone, no driver on the PC.
 - **Two ways to steer.** Drag the wheel with your thumb, or hold the phone and turn it like
   a real wheel.
 - **Look around.** Turn the phone to the side, in your hand or worn on your head, and the
-  camera looks out the side window (Rigs of Rods, and BeamNG.drive with its mod).
+  camera looks out the side window (Rigs of Rods, Virtual Driving School, and BeamNG.drive with its mod).
 - **Three ways to press a pedal.** Slide a finger, tilt the phone, or cover its back camera.
 - **Driving details.** A clutch with a bite point, indicators that cancel after the turn,
   and a gear lever.
@@ -92,11 +92,21 @@ The app walks you through the rest, including one-click setup for Rigs of Rods.
 3. For ±270° at ±45° of head turn, set **Camera turn per phone degree** to 6 and **Ignore the
    first** to 0.
 4. To look up and down too, turn on **Nod to look up and down**.
+   With **Head moves as it turns**, the view swings around your neck like a real head, and
+   past 60° it leans to that side (**Lean for a look back**) so you see out the rear window
+   instead of the headrest.
 5. Face the monitor and press **Set straight ahead** in the app. Turning off **Let straight
    ahead follow slowly** stops small held turns sliding back, but press **Set** when the
    sensors have drifted.
 
 The phone that looks is the one with the steering wheel, or one with all its controls hidden.
+
+In **Virtual Driving School**, set **Send to the game by** to **OpenTrack (Virtual Driving
+School)**. It needs no mod and no OpenTrack, and works in the driver's seat view, without VR.
+
+In other games, set **Send to the game by** to **Joystick X/Y axes** and bind the two look
+axes yourself in the game's controls: X is the camera turn (full at 180°), Y the nod (full at
+85°).
 
 ### If the app can't create the wheel
 
@@ -118,7 +128,8 @@ Allow TCP ports 8765 and 8766 through the firewall.
 <summary>Binding it in other games</summary>
 
 The wheel shows up as a joystick called **Phone Controllers Wheel**: steering on `ABS_X`,
-gas `ABS_Y`, brake `ABS_Z`, clutch `ABS_RZ`, look around `ABS_RUDDER`, buttons 1–12 on
+gas `ABS_Y`, brake `ABS_Z`, clutch `ABS_RZ`, look around `ABS_RUDDER` (turning speed) or
+`ABS_WHEEL`/`ABS_GAS` (look direction X/Y, with **Joystick X/Y axes**), buttons 1–12 on
 `BTN_TRIGGER` … `BTN_BASE6`, the turn signals on `BTN_TRIGGER_HAPPY1`/`2`. It takes force
 feedback (constant, spring, damper, periodic, rumble).
 </details>

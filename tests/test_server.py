@@ -3,6 +3,7 @@
 import asyncio
 import os
 import socket
+import struct
 import sys
 
 import aiohttp
@@ -10,6 +11,7 @@ import pytest
 from evdev import InputDevice, ecodes
 
 from phonecontrollers import config
+from phonecontrollers.device import LOOK_MAX, LOOK_X_AXIS, LOOK_Y_AXIS
 from phonecontrollers.server import Server
 
 pytestmark = pytest.mark.skipif(not os.access("/dev/uinput", os.W_OK),
@@ -193,6 +195,52 @@ def test_phone_to_game_round_trip(monkeypatch):
                 server.config["look"]["output"] = "axis"
                 await asyncio.sleep(0.05)
                 assert angles[-1] == 0.0
+
+                # OpenTrack's message: the place right, up and back, the turns left and up.
+                heads = []
+                tracker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                tracker.bind(("127.0.0.1", 0))
+                tracker.setblocking(False)
+                asyncio.get_running_loop().add_reader(
+                    tracker, lambda: heads.append(struct.unpack("<6d", tracker.recv(64))))
+                monkeypatch.setattr("phonecontrollers.server.OPENTRACK_ADDRESS",
+                                    tracker.getsockname())
+                server.config["look"].update(output="opentrack", gain=3.0, nod=True,
+                                             nodGain=1.0, headMove=True, lean=0)
+                heard = len(angles)
+                await ws.send_json({"l": 30.0, "n": 10.0})
+                await asyncio.sleep(0.4)
+                right, up, back, left, tilt, roll = heads[-1]
+                assert (left, tilt, roll) == pytest.approx((-90.0, 10.0, 0.0))
+                assert right > 0.05 and back > 0.05
+                assert len(angles) == heard and server.wheel.look == 0
+                # The game only counts a message whose first number changed.
+                assert all(a[0] != b[0] for a, b in zip(heads, heads[1:]))
+                # From one to the other: the first lets go of the view.
+                server.config["look"]["output"] = "beamng"
+                await asyncio.sleep(0.05)
+                assert heads[-1][3:] == (0.0, 0.0, 0.0)
+                assert angles[-1] == pytest.approx(90.0)
+                server.config["look"]["output"] = "axis"
+                await asyncio.sleep(0.05)
+                assert angles[-1] == 0.0
+                asyncio.get_running_loop().remove_reader(tracker)
+                tracker.close()
+
+                # The X/Y axes hold the direction itself, nod included, for the game to bind;
+                # the speed axis stays still.
+                server.config["look"].update(output="position", gain=3.0, nod=True,
+                                             nodGain=1.0)
+                await ws.send_json({"l": 30.0, "n": -17.0})
+                await asyncio.sleep(0.1)
+                assert server.wheel.look_position[LOOK_X_AXIS] == round(LOOK_MAX / 2)
+                assert server.wheel.look_position[LOOK_Y_AXIS] == round(-LOOK_MAX / 5)
+                assert server.wheel.look == 0
+                assert angles[-1] == 0.0
+                server.config["look"]["output"] = "axis"
+                await asyncio.sleep(0.05)
+                assert server.wheel.look_position == {LOOK_X_AXIS: 0, LOOK_Y_AXIS: 0}
+                assert server.nod_angle == 0.0
                 asyncio.get_running_loop().remove_reader(listener)
                 listener.close()
             await asyncio.sleep(0.2)

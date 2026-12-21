@@ -758,9 +758,12 @@ class Window(Adw.ApplicationWindow):
                               ("bottom", "Bottom edge"), ("left", "Left edge"),
                               ("right", "Right edge")]))
         main.add(self.choice(("look", "output"), "Send to the game by",
-                             "The mod sets the view directly, so it has no delay and no "
-                             "limit on how far it turns",
-                             [("axis", "Joystick axis"), ("beamng", "BeamNG.drive mod")]))
+                             "The mod and OpenTrack set the view directly, with no delay "
+                             "and no limit on how far it turns. The X/Y axes hold where you look, "
+                             "for binding in the game's controls",
+                             [("axis", "Joystick axis"), ("beamng", "BeamNG.drive mod"),
+                              ("opentrack", "OpenTrack (Virtual Driving School)"),
+                              ("position", "Joystick X/Y axes")]))
         feel = Adw.PreferencesGroup(title="How far it looks")
         feel.add(self.spin(("look", "gain"), "Camera turn per phone degree",
                            "At 3, turning the phone 30° looks 90° to the side",
@@ -771,11 +774,17 @@ class Window(Adw.ApplicationWindow):
         feel.add(self.switch(("look", "invert"), "Reversed",
                              "Turning the phone right looks left"))
         feel.add(self.switch(("look", "nod"), "Nod to look up and down",
-                             "Needs the BeamNG.drive mod"))
+                             "With the BeamNG.drive mod, OpenTrack or the X/Y axes"))
         feel.add(self.spin(("look", "nodGain"), "Camera tilt per phone degree",
                            "Up to 85° up or down", 0.5, 8, 0.5, digits=1))
         feel.add(self.switch(("look", "nodInvert"), "Nod reversed",
                              "Nodding down looks up"))
+        feel.add(self.switch(("look", "headMove"), "Head moves as it turns",
+                             "The eyes swing around the neck instead of turning in place. "
+                             "Needs the BeamNG.drive mod or OpenTrack"))
+        feel.add(self.spin(("look", "lean"), "Lean for a look back",
+                           "Centimeters the head leans to the side you turn to, past 60°, so "
+                           "you see past the headrest", 0, 60, 1))
         feel.add(self.spin(("look", "smoothing"), "Smoothing",
                            "Milliseconds. Less is quicker, more hides sensor jitter, which a "
                            "high camera turn magnifies",
@@ -787,7 +796,9 @@ class Window(Adw.ApplicationWindow):
                         "up to 170°, so a quick look takes a moment to catch up. Rigs of Rods "
                         "needs the updated wheel mapping from the home screen. Other games: bind "
                         "the look axis (ABS_RUDDER) to camera turning. BeamNG.drive: install "
-                        "the mod from the home screen.")
+                        "the mod from the home screen, or pick the X/Y axes and bind them in "
+                        "Options → Controls: X (ABS_WHEEL) is the turn, full at 180°, Y "
+                        "(ABS_GAS) the nod, full at 85°.")
         return self.page("look", "Look around", intro, main, feel, games)
 
     # ---------- pedals ----------

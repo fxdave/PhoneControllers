@@ -47,6 +47,14 @@ LOOK_LAG = 0.12
 LOOK_AXIS_LIMIT = 170.0
 # How far up or down the view tilts: any further and up would turn into down.
 LOOK_NOD_LIMIT = 85.0
+# Looking around as a stick's position, for games where the player binds the camera: the
+# camera turn on one axis, the tilt on another. Codes after the look axis's keep every earlier
+# axis's number.
+LOOK_X_AXIS = ecodes.ABS_WHEEL
+LOOK_Y_AXIS = ecodes.ABS_GAS
+# Camera degrees at full deflection: half a turn to either side, and the full tilt up or down.
+LOOK_X_RANGE = 180.0
+LOOK_Y_RANGE = LOOK_NOD_LIMIT
 
 # Effects a game may upload. Constant force is what wheel games (Rigs of Rods included) use
 # for steering force; rumble and periodic effects become phone vibration.
@@ -68,6 +76,8 @@ def create_device() -> UInput:
             (ecodes.ABS_Z, AbsInfo(0, 0, PEDAL_MAX, 0, 0, 0)),
             (ecodes.ABS_RZ, AbsInfo(0, 0, PEDAL_MAX, 0, 0, 0)),
             (LOOK_AXIS, AbsInfo(0, -LOOK_MAX, LOOK_MAX, 0, 0, 0)),
+            (LOOK_X_AXIS, AbsInfo(0, -LOOK_MAX, LOOK_MAX, 0, 0, 0)),
+            (LOOK_Y_AXIS, AbsInfo(0, -LOOK_MAX, LOOK_MAX, 0, 0, 0)),
         ],
         ecodes.EV_FF: FF_CODES,
     }
@@ -125,6 +135,7 @@ class Wheel:
         # Buttons the PC presses itself, on top of the phones'.
         self.own_buttons = 0
         self.look = 0
+        self.look_position = {LOOK_X_AXIS: 0, LOOK_Y_AXIS: 0}
         self.set_curves(post_curves)
 
     def set_curves(self, post_curves: dict) -> None:
@@ -186,6 +197,19 @@ class Wheel:
             self.device.syn()
             self.look = value
 
+    def set_look_position(self, angle: float, tilt: float) -> None:
+        """The camera angle and tilt, in degrees, as the look stick's position."""
+        changed = False
+        for code, degrees, full in ((LOOK_X_AXIS, angle, LOOK_X_RANGE),
+                                    (LOOK_Y_AXIS, tilt, LOOK_Y_RANGE)):
+            value = round(min(max(degrees / full, -1.0), 1.0) * LOOK_MAX)
+            if value != self.look_position[code]:
+                self.device.write(ecodes.EV_ABS, code, value)
+                self.look_position[code] = value
+                changed = True
+        if changed:
+            self.device.syn()
+
     def resync(self) -> None:
         """Make every reader see the current value of every axis again.
 
@@ -197,6 +221,7 @@ class Wheel:
         """
         axes = [(code, max_value, self.axes[code]) for code, max_value in AXES.values()]
         axes.append((LOOK_AXIS, LOOK_MAX, self.look))
+        axes.extend((code, LOOK_MAX, value) for code, value in self.look_position.items())
         for code, max_value, value in axes:
             self.device.write(ecodes.EV_ABS, code, value - 1 if value >= max_value else value + 1)
         self.device.syn()
@@ -248,6 +273,42 @@ def nod_target_angle(nod: float, config: dict) -> float:
     """Camera tilt for the phone tilted nod degrees from level, positive looking up."""
     return look_target(nod, {"deadzone": config["deadzone"], "gain": config["nodGain"],
                              "invert": config["nodInvert"]}, limit=LOOK_NOD_LIMIT)
+
+
+# Where the eyes sit from the joint the head turns on (the top of the neck), in meters: ahead
+# of it and above it. Turning the head swings the eyes around it instead of turning in place.
+HEAD_EYES_FORWARD = 0.09
+HEAD_EYES_UP = 0.07
+# Past a turn of HEAD_LEAN_START the upper body twists too and the head leans that way, fully
+# by HEAD_LEAN_FULL: sideways by the lean setting, forward by this share of it (so the eyes
+# clear the headrest instead of backing into it) and up a little.
+HEAD_LEAN_START = 60.0
+HEAD_LEAN_FULL = 150.0
+HEAD_LEAN_FORWARD = 0.8
+HEAD_LEAN_UP = 0.15
+
+
+def head_offset(angle: float, tilt: float, config: dict) -> tuple[float, float, float]:
+    """How far the eyes move, in meters, for the head turned angle degrees right and tilted
+    tilt degrees up: x right, y forward, z up, as seen from the unturned head."""
+    if not config["headMove"]:
+        return 0.0, 0.0, 0.0
+    yaw, pitch = math.radians(angle), math.radians(tilt)
+    # The eyes around the neck: nodding first, then turning.
+    forward = HEAD_EYES_FORWARD * math.cos(pitch) - HEAD_EYES_UP * math.sin(pitch)
+    up = HEAD_EYES_FORWARD * math.sin(pitch) + HEAD_EYES_UP * math.cos(pitch)
+    x = forward * math.sin(yaw)
+    y = forward * math.cos(yaw) - HEAD_EYES_FORWARD
+    z = up - HEAD_EYES_UP
+    # The upper body: a smooth start and stop between the two turn angles.
+    share = min(max((abs(angle) - HEAD_LEAN_START) / (HEAD_LEAN_FULL - HEAD_LEAN_START), 0.0),
+                1.0)
+    share = share * share * (3 - 2 * share)
+    lean = config["lean"] / 100 * share
+    x += math.copysign(lean, angle)
+    y += lean * HEAD_LEAN_FORWARD
+    z += lean * HEAD_LEAN_UP
+    return x, y, z
 
 
 def _ioctl_number(direction: int, number: int, struct_type) -> int:

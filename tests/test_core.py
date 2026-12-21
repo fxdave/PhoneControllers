@@ -11,8 +11,8 @@ from evdev import ecodes
 
 from phonecontrollers import config, curves, games, outgauge
 from phonecontrollers.device import (
-    LOOK_AXIS, PEDAL_MAX, ForceFeedback, LookAround, Wheel, look_target, nod_target_angle,
-    parse_state,
+    LOOK_AXIS, LOOK_MAX, LOOK_X_AXIS, LOOK_Y_AXIS, PEDAL_MAX, ForceFeedback, LookAround, Wheel,
+    head_offset, look_target, nod_target_angle, parse_state,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -166,6 +166,60 @@ def test_phone_look_holds_through_quiet_sensors():
     assert out["nodCentered"] == pytest.approx(0.0)
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_phone_look_learns_and_cancels_gyro_drift():
+    """A phone held still whose gyro heading wanders at a steady rate: straight ahead learns
+    the rate and keeps up, also while the player looks to the side."""
+    script = r"""
+    const fs = require("fs"); const vm = require("vm");
+    const source = fs.readFileSync(process.argv[1], "utf8");
+    const part = source.slice(source.indexOf("// ---------- looking around"),
+                              source.indexOf("// ---------- signal lever"));
+    const handlers = {};
+    let clock = 1000;
+    const element = { hidden: false, textContent: "" };
+    const sandbox = {
+      Math, console, performance: { now: () => clock },
+      window: { addEventListener: (type, fn) => { handlers[type] = fn; }, isSecureContext: true },
+      document: { getElementById: () => element },
+      shared: { look: { enabled: true, axis: "top", smoothing: 0, settle: true } },
+      settings: { controls: { wheel: false, t: false } },
+      formatDegrees: (value) => `${value}`, send: () => {},
+    };
+    vm.runInNewContext(part + `;this.lookYaw = lookYaw; this.settleLook = settleLook;`, sandbox);
+    const DRIFT = 0.5, DT = 1 / 30;
+    let time = 0, turned = 0;
+    const out = { settledMax: 0 };
+    function run(seconds, onFrame) {
+      for (let i = 0; i < seconds / DT; i++) {
+        time += DT; clock += DT * 1000;
+        // alpha goes down as the phone turns right
+        handlers.deviceorientation({ type: "deviceorientation",
+                                     alpha: ((100 - DRIFT * time - turned) % 360 + 360) % 360,
+                                     beta: 0, gamma: 0 });
+        sandbox.settleLook(DT);
+        if (onFrame) onFrame();
+      }
+    }
+    run(240);                                  // learns the drift
+    run(30, () => { out.settledMax = Math.max(out.settledMax, Math.abs(sandbox.lookYaw())); });
+    turned = 60;
+    run(20);                                   // looks to the side; the drift goes on
+    out.side = sandbox.lookYaw();
+    turned = 0;
+    run(DT);
+    out.back = sandbox.lookYaw();
+    console.log(JSON.stringify(out));
+    """
+    result = subprocess.run(["node", "-e", script, str(ROOT / "static" / "app.js")],
+                            check=True, capture_output=True, text=True)
+    out = json.loads(result.stdout)
+    # Following straight ahead alone would sit 3° off (0.5°/s × 6 s).
+    assert out["settledMax"] < 0.5
+    assert out["side"] == pytest.approx(60.0, abs=1.0)
+    assert abs(out["back"]) < 1.0
+
+
 # ---------- settings ----------
 
 def test_sanitize_fills_defaults_and_clamps():
@@ -247,16 +301,46 @@ def test_resync_nudges_every_axis_and_restores_it():
     wheel.update("a", parse_state({"t": 1}))
     device.events.clear()
     wheel.resync()
-    nudged = {code: value for etype, code, value in device.events[:5]}
+    nudged = {code: value for etype, code, value in device.events[:7]}
     assert nudged[ecodes.ABS_Z] == 1          # brake at 0 goes up a step
     assert nudged[ecodes.ABS_Y] == PEDAL_MAX - 1  # gas at full goes down a step
     assert nudged[ecodes.ABS_X] == 1
     assert nudged[LOOK_AXIS] == 1
-    assert device.events[5] == "syn"
-    restored = {code: value for etype, code, value in device.events[6:11]}
+    assert nudged[LOOK_X_AXIS] == nudged[LOOK_Y_AXIS] == 1
+    assert device.events[7] == "syn"
+    restored = {code: value for etype, code, value in device.events[8:15]}
     assert restored == {ecodes.ABS_X: 0, ecodes.ABS_Y: PEDAL_MAX, ecodes.ABS_Z: 0,
-                        ecodes.ABS_RZ: 0, LOOK_AXIS: 0}
+                        ecodes.ABS_RZ: 0, LOOK_AXIS: 0, LOOK_X_AXIS: 0, LOOK_Y_AXIS: 0}
     assert device.events[-1] == "syn"
+
+
+def test_head_swings_around_the_neck_and_leans_to_look_back():
+    options = {"headMove": True, "lean": 35}
+    assert head_offset(0.0, 0.0, options) == pytest.approx((0, 0, 0))
+    # A quarter turn right: the eyes swing right and back, before the body joins in.
+    x, y, z = head_offset(45.0, 0.0, options)
+    assert x > 0.05 and y < 0 and z == pytest.approx(0)
+    # Looking back over the right shoulder: fully leaned right and forward, past the headrest.
+    x, y, z = head_offset(180.0, 0.0, options)
+    assert x == pytest.approx(0.35)
+    assert y == pytest.approx(-0.18 + 0.28)
+    assert z > 0
+    assert head_offset(-180.0, 0.0, options)[0] == pytest.approx(-0.35)
+    # Nodding down moves the eyes forward and down.
+    _, y, z = head_offset(0.0, -30.0, options)
+    assert y > 0 and z < 0
+    assert head_offset(180.0, 0.0, {**options, "headMove": False}) == (0, 0, 0)
+
+
+def test_look_position_scales_and_clamps():
+    wheel, device = make_wheel()
+    wheel.set_look_position(90.0, -85.0)
+    assert wheel.look_position == {LOOK_X_AXIS: round(LOOK_MAX / 2), LOOK_Y_AXIS: -LOOK_MAX}
+    wheel.set_look_position(400.0, 0.0)
+    assert wheel.look_position == {LOOK_X_AXIS: LOOK_MAX, LOOK_Y_AXIS: 0}
+    device.events.clear()
+    wheel.set_look_position(400.0, 0.0)
+    assert device.events == []                # nothing changed, nothing sent
 
 
 def test_look_follows_the_phone_and_settles():

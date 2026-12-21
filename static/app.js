@@ -918,9 +918,15 @@ const LOOK_MIN_LEVEL = 0.4;
 // Within this many degrees of straight ahead, straight ahead follows the phone over seconds.
 const LOOK_SETTLE_DEG = 8;
 const LOOK_SETTLE_S = 6;
+// The gyro drifts at a fairly steady rate, so following straight ahead alone leaves the view
+// that rate times LOOK_SETTLE_S off, and once that passes LOOK_SETTLE_DEG it runs away. So the
+// rate itself is learned too, over about this many seconds, and taken out wherever the phone
+// points. Degrees per second at most: anything faster is the player turning.
+const LOOK_DRIFT_LEARN_S = 60;
+const LOOK_DRIFT_MAX = 1;
 const look = {
   east: null, north: 0, time: 0, center: null, source: null, gyroTime: -Infinity,
-  axis: null, upright: false, pitch: null, pitchCenter: null,
+  axis: null, upright: false, pitch: null, pitchCenter: null, drift: 0,
 };
 const lookReadout = document.getElementById("look-readout");
 
@@ -964,7 +970,8 @@ function onOrientation(event) {
   const axis = shared.look.axis ?? "back";
   if (source !== look.source || axis !== look.axis) {
     // A different reference direction: straight ahead has to be found again.
-    Object.assign(look, { source, axis, east: null, center: null, pitch: null, pitchCenter: null });
+    Object.assign(look, { source, axis, east: null, center: null, pitch: null, pitchCenter: null,
+                          drift: 0 });
   }
   const rad = Math.PI / 180;
   let [east, north, up] = lookAxisDirection(axis, event.alpha * rad, event.beta * rad, event.gamma * rad);
@@ -1017,12 +1024,17 @@ function lookPitch() {
 }
 
 // Called every frame: near straight ahead, straight ahead slowly follows the phone, so the
-// sensors' drift never piles up into a look you aren't doing.
+// sensors' drift never piles up into a look you aren't doing. The drift rate learned there
+// keeps being taken out while the phone looks to the side.
 function settleLook(dt) {
   if (shared.look.settle === false) return;
   const yaw = lookYaw();
-  if (yaw === null || Math.abs(yaw) > LOOK_SETTLE_DEG) return;
+  if (yaw === null) return;
+  look.center = wrapDegrees(look.center + look.drift * dt);
+  if (Math.abs(yaw) > LOOK_SETTLE_DEG) return;
   look.center = wrapDegrees(look.center + yaw * (1 - Math.exp(-dt / LOOK_SETTLE_S)));
+  look.drift += yaw * dt / (LOOK_SETTLE_S * LOOK_DRIFT_LEARN_S);
+  look.drift = Math.max(-LOOK_DRIFT_MAX, Math.min(LOOK_DRIFT_MAX, look.drift));
 }
 
 // Straight ahead is wherever the phone points now; the PC puts the game's camera back too.

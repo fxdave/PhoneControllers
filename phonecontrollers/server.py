@@ -10,6 +10,7 @@ import os
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -21,8 +22,8 @@ from evdev import UInputError
 from . import config as settings
 from .inhibit import IdleInhibitor
 from .device import (
-    AXES, LOOK_RESET_BIT, ForceFeedback, LookAround, Wheel, create_device, look_target,
-    nod_target_angle,
+    AXES, LOOK_RESET_BIT, ForceFeedback, LookAround, Wheel, create_device, head_offset,
+    look_target, nod_target_angle,
     parse_state,
 )
 from .outgauge import OutGaugeProtocol
@@ -45,6 +46,11 @@ LOOK_INTERVAL = 1 / 60
 LOOK_RESET_PRESS = 0.15
 # Where the BeamNG.drive mod (games/beamng) listens for the camera's turn and tilt in degrees.
 BEAMNG_LOOK_ADDRESS = ("127.0.0.1", 4445)
+# Where Virtual Driving School listens for OpenTrack: six doubles with the head's place in
+# meters and its turns in degrees.
+OPENTRACK_ADDRESS = ("127.0.0.1", 5542)
+# The game only counts messages whose sideways place changed, so it wobbles by this much.
+OPENTRACK_WOBBLE = 0.0001
 # The mod lets go of the view when it hears nothing for a while, so an unchanged angle is
 # repeated this often.
 BEAMNG_LOOK_REPEAT = 0.25
@@ -190,6 +196,9 @@ class Server:
         self._mod_look: tuple[float, float] | None = None
         self.nod_angle = 0.0
         self._mod_look_time = 0.0
+        self._mod_output = ""  # who hears the angles: "beamng" or "opentrack"
+        self._wobble = OPENTRACK_WOBBLE
+        self._looked_by_position = False
         self._programs_task: asyncio.Future | None = None
         self._programs_dirty = False
 
@@ -456,7 +465,22 @@ class Server:
             await asyncio.sleep(LOOK_INTERVAL)
             now = time.monotonic()
             options = self.config["look"]
-            if options["output"] == "beamng":
+            if options["output"] == "position":
+                self.wheel.set_look(0.0)
+                self.send_mod_look()
+                angle, tilt = self.look_angles()
+                self.look.angle, self.nod_angle = angle, tilt
+                self.wheel.set_look_position(angle, tilt)
+                self._looked_by_position = True
+                last = now
+                continue
+            self.wheel.set_look_position(0.0, 0.0)
+            if self._looked_by_position:
+                # Switched away: the speed axis starts from center.
+                self._looked_by_position = False
+                self.look.reset()
+                self.nod_angle = 0.0
+            if options["output"] in ("beamng", "opentrack"):
                 self.wheel.set_look(0.0)
                 self.send_mod_look()
             else:
@@ -468,17 +492,28 @@ class Server:
             last = now
 
     def send_mod_look(self) -> None:
-        """Tells the BeamNG.drive mod the camera angle. It sets the view directly, so it needs
-        no speed estimate and no limit."""
-        options = self.config["look"]
-        if options["output"] != "beamng":
-            if self._mod_look is not None:
-                # Switched away: let go of the view, and the axis starts from center.
-                self._mod_look = None
-                self.look.reset()
-                self.nod_angle = 0.0
-                self._send_mod_angle(0.0, 0.0)
+        """Tells the BeamNG.drive mod, or a game that listens to OpenTrack, the camera angle.
+        They set the view directly, so it needs no speed estimate and no limit."""
+        output = self.config["look"]["output"]
+        if self._mod_look is not None and output != self._mod_output:
+            # Switched away: let go of the view, and the axis starts from center.
+            self._mod_look = None
+            self.look.reset()
+            self.nod_angle = 0.0
+            self._send_mod_angle(0.0, 0.0)
+        if output not in ("beamng", "opentrack"):
             return
+        self._mod_output = output
+        angle, tilt = self.look_angles()
+        now = time.monotonic()
+        if (angle, tilt) != self._mod_look or now - self._mod_look_time >= BEAMNG_LOOK_REPEAT:
+            self._mod_look, self._mod_look_time = (angle, tilt), now
+            self.look.angle, self.nod_angle = angle, tilt
+            self._send_mod_angle(angle, tilt)
+
+    def look_angles(self) -> tuple[float, float]:
+        """The camera turn and tilt in degrees the phones ask for, with no turning limit."""
+        options = self.config["look"]
         yaw = self.wheel.look_target() if self.wheel else None
         angle = 0.0
         if options["enabled"] and yaw is not None:
@@ -487,16 +522,23 @@ class Server:
         tilt = 0.0
         if options["enabled"] and options["nod"] and nod is not None:
             tilt = nod_target_angle(nod, options)
-        now = time.monotonic()
-        if (angle, tilt) != self._mod_look or now - self._mod_look_time >= BEAMNG_LOOK_REPEAT:
-            self._mod_look, self._mod_look_time = (angle, tilt), now
-            self.look.angle, self.nod_angle = angle, tilt
-            self._send_mod_angle(angle, tilt)
+        return angle, tilt
 
     def _send_mod_angle(self, angle: float, tilt: float) -> None:
+        """The turn and tilt in degrees, then how far the eyes move in meters (right, forward,
+        up)."""
+        x, y, z = head_offset(angle, tilt, self.config["look"])
+        if self._mod_output == "opentrack":
+            # Place right, up and back, then turns left, up and to the side.
+            self._wobble = -self._wobble
+            message = struct.pack("<6d", x + self._wobble, z, -y, -angle, tilt, 0.0)
+            address = OPENTRACK_ADDRESS
+        else:
+            message = f"{angle:.2f} {tilt:.2f} {x:.4f} {y:.4f} {z:.4f}".encode()
+            address = BEAMNG_LOOK_ADDRESS
         # Nothing listening (game closed, mod not installed) is fine, and so is a full buffer.
         with contextlib.suppress(OSError):
-            self._look_socket.sendto(f"{angle:.2f} {tilt:.2f}".encode(), BEAMNG_LOOK_ADDRESS)
+            self._look_socket.sendto(message, address)
 
     def center_look_from_pc(self) -> None:
         """The desktop app's button, for a phone that is out of reach: straight ahead becomes
