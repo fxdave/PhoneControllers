@@ -27,6 +27,18 @@
 down to the C library so the AppImage runs on any distro. Arch is used because the app needs
 libadwaita 1.7 or newer. Every push to `main` also builds it, as a workflow artifact.
 
+For the phone as a VR headset it also builds Monado with the patches in `patches/`
+(`appimage/build-monado.sh`). The one part of Monado that games load into their own process,
+`libopenxr_monado.so`, can't come from Arch: it would need Arch's new C library, which most
+distros don't have yet. The workflow's first job builds it in the Steam Runtime 3 (sniper)
+SDK on x86_64 and in Ubuntu 22.04 on aarch64 (`appimage/build-openxr-runtime.sh`), and the
+AppImage job bundles that one. To build the AppImage locally, run that script in one of those
+containers first, from the repository's folder; it writes `openxr-runtime/`.
+
+The Monado version and its checksum are at the top of both scripts. When changing it, check
+that the patches still apply and that `MONADO_MARKERS` in `phonecontrollers/vr.py` still
+matches the remote headset's protocol.
+
 ## Building from GitHub
 
 `flatpak/io.github.fxdave.PhoneControllers.github.yml` builds the `main` branch from GitHub

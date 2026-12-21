@@ -20,8 +20,10 @@ OLD_APP_DIR_NAME = "phone-wheel"
 STEER_MODES = ("touch", "tilt-speed", "gyro")
 # Which side of the phone points forward when looking around.
 LOOK_AXES = ("back", "screen", "top", "bottom", "left", "right")
-# How the look direction reaches the game: a joystick axis, or the BeamNG.drive mod.
-LOOK_OUTPUTS = ("axis", "beamng")
+# How the look direction reaches the game: a joystick axis turning the camera, the BeamNG.drive
+# mod, OpenTrack's messages for games that listen to it, or two joystick axes holding the
+# direction, for the player to bind in the game.
+LOOK_OUTPUTS = ("axis", "beamng", "opentrack", "position")
 LEVER_MODES = ("pulse", "hold")
 PEDAL_MODES = ("touch", "away", "toward", "left", "right", "camera")
 PEDAL_KEYS = ("c", "b", "t")
@@ -83,13 +85,28 @@ DEFAULTS = {
         "gain": 3.0,               # degrees the camera turns per degree the phone turns
         "deadzone": 5,             # degrees of phone turn ignored around center
         "invert": False,           # the camera turns the other way
-        "nod": False,              # nodding looks up and down too (with the BeamNG.drive mod)
+        "nod": False,              # nodding looks up and down too (mod or X/Y axes)
         "nodGain": 1.0,            # degrees the camera tilts per degree the phone tilts
         "nodInvert": False,        # the camera tilts the other way
         "axis": "back",            # the side of the phone that points forward
         "smoothing": 80,           # milliseconds; less is quicker, more hides sensor jitter
         "settle": True,            # straight ahead slowly follows the phone, against sensor drift
-        "output": "axis",          # "axis" (any game) or "beamng" (instant, needs the mod)
+        "headMove": True,          # the eyes swing around the neck (with the BeamNG.drive mod)
+        "lean": 35,                # centimeters the head leans sideways for a look back
+        "output": "axis",          # "axis" (turning speed), "beamng" (needs the mod),
+                                   # "opentrack" (Virtual Driving School) or
+                                   # "position" (X/Y axes to bind in the game)
+    },
+    "vr": {
+        "enabled": False,          # run Monado, so VR games can use the phone as the headset
+        "fps": 60,                 # pictures per second sent to the phone
+        "view": 110,               # degrees in the pictures; the phone shows 85, the rest is
+                                   # for turning the head before the next one arrives
+        "size": 720,               # height of the pictures sent, they are drawn in 1080
+        "mbps": 12,                # video data, megabits per second
+        "eyes": 42,                # between the middles of the two pictures, % of the screen
+        "bend": 100,               # how strongly to undo the lenses' bending, % of Cardboard v2's
+        "zoom": 100,               # size of the world, %
     },
     "server": {
         "port": 8765,
@@ -118,6 +135,14 @@ LIMITS = {
     ("look", "deadzone"): (0, 45),
     ("look", "nodGain"): (0.5, 8),
     ("look", "smoothing"): (0, 200),
+    ("look", "lean"): (0, 60),
+    ("vr", "fps"): (15, 120),
+    ("vr", "view"): (90, 120),
+    ("vr", "size"): (360, 1080),
+    ("vr", "mbps"): (2, 150),
+    ("vr", "eyes"): (30, 60),
+    ("vr", "bend"): (0, 200),
+    ("vr", "zoom"): (60, 150),
     ("server", "port"): (1, 65535),
     ("server", "httpsPort"): (1, 65535),
     ("server", "outgaugePort"): (1, 65535),
@@ -206,7 +231,9 @@ def save(config: dict, path: Path | None = None) -> None:
 
 # Settings a phone may change itself (the quick switch in the wheel's hub), with their values.
 BOOL = object()
-PHONE_SETTABLE = {("wheel", "steerMode"): STEER_MODES, ("look", "enabled"): BOOL}
+PHONE_SETTABLE = {("wheel", "steerMode"): STEER_MODES, ("look", "enabled"): BOOL,
+                  ("vr", "enabled"): BOOL, ("vr", "eyes"): range(30, 61),
+                  ("vr", "bend"): range(0, 201), ("vr", "zoom"): range(60, 151)}
 
 
 def phone_change(request) -> tuple[tuple, object] | None:

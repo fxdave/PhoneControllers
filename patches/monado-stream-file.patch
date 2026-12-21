@@ -1,0 +1,311 @@
+--- a/src/xrt/compositor/main/comp_compositor.c
++++ b/src/xrt/compositor/main/comp_compositor.c
+@@ -842,6 +842,11 @@
+ {
+ 	const char *identifier = c->settings.target_identifier;
+ 
++	// The target that hands its images to another program instead of showing them.
++	if (identifier == NULL && getenv("XRT_COMPOSITOR_STREAM_FILE") != NULL) {
++		identifier = "debug_image";
++	}
++
+ 	if (identifier == NULL) {
+ 		return true; // Didn't ask for a target, all ok.
+ 	}
+--- a/src/xrt/compositor/main/comp_window_debug_image.c
++++ b/src/xrt/compositor/main/comp_window_debug_image.c
+@@ -14,6 +14,59 @@
+ 
+ #include "main/comp_window.h"
+ 
++#include "vk/vk_cmd_pool.h"
++
++#include <fcntl.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++
++/*
++ *
++ * Streaming: every finished image is copied to a file another program maps, named by
++ * XRT_COMPOSITOR_STREAM_FILE. Image number n (from 1) is in slot (n - 1) % STREAM_SLOTS.
++ *
++ */
++
++#define STREAM_MAGIC 0x315445534b485056ull
++#define STREAM_SLOTS 4
++#define STREAM_HEADER_SIZE 4096
++
++struct stream_slot
++{
++	uint64_t number;
++	int64_t time_ns;
++	//! Where the head was for this image.
++	float orientation[4];
++	float position[3];
++	float _pad;
++};
++
++struct stream_header
++{
++	uint64_t magic;
++	uint32_t width, height, stride, slots;
++	uint64_t slot_size;
++	//! Images written so far, increased after each is complete.
++	uint64_t count;
++	struct stream_slot slot[STREAM_SLOTS];
++};
++
++struct stream
++{
++	const char *path;
++	uint8_t *map;
++	size_t map_size;
++
++	struct vk_cmd_pool pool;
++	bool has_pool;
++	VkBuffer buffer;
++	VkDeviceMemory memory;
++	void *pixels;
++};
++
+ 
+ /*
+  *
+@@ -43,11 +96,181 @@
+ 
+ 	// So we know we can free Vulkan resources safely.
+ 	bool has_init_vulkan;
++
++	struct stream stream;
+ };
+ 
+ 
+ /*
+  *
++ * Streaming.
++ *
++ */
++
++static void
++stream_fini(struct stream *s, struct vk_bundle *vk)
++{
++	if (s->map != NULL) {
++		munmap(s->map, s->map_size);
++		unlink(s->path);
++		s->map = NULL;
++	}
++	if (s->memory != VK_NULL_HANDLE) {
++		vk->vkUnmapMemory(vk->device, s->memory);
++		vk->vkFreeMemory(vk->device, s->memory, NULL);
++		s->memory = VK_NULL_HANDLE;
++	}
++	if (s->buffer != VK_NULL_HANDLE) {
++		vk->vkDestroyBuffer(vk->device, s->buffer, NULL);
++		s->buffer = VK_NULL_HANDLE;
++	}
++	if (s->has_pool) {
++		vk_cmd_pool_destroy(vk, &s->pool);
++		s->has_pool = false;
++	}
++}
++
++static bool
++stream_init(struct stream *s, struct vk_bundle *vk, VkExtent2D extent)
++{
++	const uint32_t stride = extent.width * 4;
++	const size_t size = (size_t)stride * extent.height;
++
++	stream_fini(s, vk);
++
++	if (vk_cmd_pool_init(vk, &s->pool, VK_COMMAND_POOL_CREATE_TRANSIENT_BIT) != VK_SUCCESS) {
++		return false;
++	}
++	s->has_pool = true;
++
++	VkBufferCreateInfo buffer_info = {
++	    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
++	    .size = size,
++	    .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++	    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++	};
++	if (vk->vkCreateBuffer(vk->device, &buffer_info, NULL, &s->buffer) != VK_SUCCESS) {
++		return false;
++	}
++
++	VkMemoryRequirements requirements;
++	vk->vkGetBufferMemoryRequirements(vk->device, s->buffer, &requirements);
++
++	// Cached: reading uncached memory back takes many times longer.
++	const VkMemoryPropertyFlags coherent =
++	    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++	uint32_t type = 0;
++	if (!vk_get_memory_type(vk, requirements.memoryTypeBits, coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
++	                        &type) &&
++	    !vk_get_memory_type(vk, requirements.memoryTypeBits, coherent, &type)) {
++		return false;
++	}
++
++	VkMemoryAllocateInfo allocate_info = {
++	    .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++	    .allocationSize = requirements.size,
++	    .memoryTypeIndex = type,
++	};
++	if (vk->vkAllocateMemory(vk->device, &allocate_info, NULL, &s->memory) != VK_SUCCESS) {
++		return false;
++	}
++	if (vk->vkBindBufferMemory(vk->device, s->buffer, s->memory, 0) != VK_SUCCESS ||
++	    vk->vkMapMemory(vk->device, s->memory, 0, VK_WHOLE_SIZE, 0, &s->pixels) != VK_SUCCESS) {
++		return false;
++	}
++
++	// A new file each time: shrinking one that is still mapped would crash its reader.
++	unlink(s->path);
++	int fd = open(s->path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
++	if (fd < 0) {
++		return false;
++	}
++	s->map_size = STREAM_HEADER_SIZE + size * STREAM_SLOTS;
++	void *map = MAP_FAILED;
++	if (ftruncate(fd, (off_t)s->map_size) == 0) {
++		map = mmap(NULL, s->map_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++	}
++	close(fd);
++	if (map == MAP_FAILED) {
++		unlink(s->path);
++		return false;
++	}
++	s->map = map;
++
++	struct stream_header *header = map;
++	header->width = extent.width;
++	header->height = extent.height;
++	header->stride = stride;
++	header->slots = STREAM_SLOTS;
++	header->slot_size = size;
++	__atomic_store_n(&header->magic, STREAM_MAGIC, __ATOMIC_RELEASE);
++
++	return true;
++}
++
++static VkResult
++stream_write(struct stream *s, struct vk_bundle *vk, VkImage image, const struct xrt_pose *pose)
++{
++	struct stream_header *header = (struct stream_header *)s->map;
++	VkCommandBuffer cmd = VK_NULL_HANDLE;
++
++	vk_cmd_pool_lock(&s->pool);
++	VkResult ret = vk_cmd_pool_create_and_begin_cmd_buffer_locked(vk, &s->pool, 0, &cmd);
++	if (ret != VK_SUCCESS) {
++		vk_cmd_pool_unlock(&s->pool);
++		return ret;
++	}
++
++	VkImageMemoryBarrier rendered = {
++	    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++	    .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
++	    .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
++	    .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, // The target's final layout.
++	    .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++	    .image = image,
++	    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
++	};
++	vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL,
++	                         0, NULL, 1, &rendered);
++
++	VkBufferImageCopy region = {
++	    .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
++	    .imageExtent = {header->width, header->height, 1},
++	};
++	vk->vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->buffer, 1, &region);
++
++	VkMemoryBarrier copied = {
++	    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
++	    .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
++	    .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
++	};
++	vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &copied, 0,
++	                         NULL, 0, NULL);
++
++	ret = vk_cmd_pool_end_submit_wait_and_free_cmd_buffer_locked(vk, &s->pool, cmd);
++	vk_cmd_pool_unlock(&s->pool);
++	if (ret != VK_SUCCESS) {
++		return ret;
++	}
++
++	uint64_t number = header->count + 1;
++	uint32_t index = (uint32_t)((number - 1) % STREAM_SLOTS);
++	struct stream_slot *slot = &header->slot[index];
++	slot->number = number;
++	slot->time_ns = os_monotonic_get_ns();
++	memcpy(slot->orientation, &pose->orientation, sizeof(slot->orientation));
++	memcpy(slot->position, &pose->position, sizeof(slot->position));
++	memcpy(s->map + STREAM_HEADER_SIZE + index * header->slot_size, s->pixels, header->slot_size);
++	__atomic_store_n(&header->count, number, __ATOMIC_RELEASE);
++
++	return VK_SUCCESS;
++}
++
++
++/*
++ *
+  * Target members.
+  *
+  */
+@@ -161,6 +384,14 @@
+ 		dit->base.format = VK_FORMAT_R8G8B8A8_SRGB;
+ 	}
+ 	dit->base.final_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++
++	if (dit->stream.path != NULL) {
++		dit->base.final_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++		if (!stream_init(&dit->stream, vk, create_info->extent)) {
++			COMP_ERROR(ct->c, "Can't stream to %s", dit->stream.path);
++			stream_fini(&dit->stream, vk);
++		}
++	}
+ }
+ 
+ static bool
+@@ -204,12 +435,19 @@
+ 
+ 	assert(index == dit->index);
+ 
++	VkResult ret = VK_SUCCESS;
++	if (dit->stream.map != NULL) {
++		// The views only differ in position, so either has the head's orientation.
++		ret = stream_write(&dit->stream, &ct->c->base.vk, dit->images[index].handle,
++		                   &ct->c->base.frame_params.poses[0]);
++	}
++
+ 	comp_scratch_single_images_done(&dit->target);
+ 
+ 	// For error checking.
+ 	dit->index = -1;
+ 
+-	return VK_SUCCESS;
++	return ret;
+ }
+ 
+ static VkResult
+@@ -313,6 +551,7 @@
+ 
+ 	// Can only allocate if we have Vulkan.
+ 	if (dit->has_init_vulkan) {
++		stream_fini(&dit->stream, vk);
+ 		comp_scratch_single_images_free(&dit->target, vk);
+ 		dit->has_init_vulkan = false;
+ 		dit->base.image_count = 0;
+@@ -358,6 +597,8 @@
+ 
+ 	dit->base.wait_for_present_supported = false;
+ 
++	dit->stream.path = getenv("XRT_COMPOSITOR_STREAM_FILE");
++
+ 	// Create the pacer.
+ 	uint64_t now_ns = os_monotonic_get_ns();
+ 	u_pc_fake_create(c->settings.nominal_frame_interval_ns, now_ns, &dit->upc);

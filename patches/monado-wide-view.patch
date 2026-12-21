@@ -1,0 +1,62 @@
+--- a/src/xrt/drivers/remote/r_hmd.c
++++ b/src/xrt/drivers/remote/r_hmd.c
+@@ -22,6 +22,10 @@
+ 
+ #include <stdio.h>
+ 
++// How far each eye sees, side to side and up and down. With this the pictures have the same
++// number of pixels for every degree, instead of most of them at the edges. 0 is off.
++DEBUG_GET_ONCE_NUM_OPTION(view_degrees, "XRT_REMOTE_VIEW_DEGREES", 0)
++
+ 
+ /*
+  *
+@@ -44,6 +48,22 @@
+ 	    XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT);
+ }
+ 
++static xrt_result_t
++r_hmd_compute_even_angles(struct xrt_device *xdev, uint32_t view, float u, float v, struct xrt_uv_triplet *out_result)
++{
++	const float half = xdev->hmd->distortion.fov[view].angle_right;
++	const struct xrt_vec2 uv = {
++	    tanf((u * 2.0f - 1.0f) * half) / tanf(half) * 0.5f + 0.5f,
++	    tanf((v * 2.0f - 1.0f) * half) / tanf(half) * 0.5f + 0.5f,
++	};
++
++	out_result->r = uv;
++	out_result->g = uv;
++	out_result->b = uv;
++
++	return XRT_SUCCESS;
++}
++
+ static void
+ r_hmd_destroy(struct xrt_device *xdev)
+ {
+@@ -169,7 +189,24 @@
+ 	}
+ 
+ 	// Distortion information, fills in xdev->compute_distortion().
+-	u_distortion_mesh_set_none(&rh->base);
++	const long degrees = debug_get_num_option_view_degrees();
++	if (degrees > 0 && degrees < 180 && rh->r->view_count == 2) {
++		const float half = (float)degrees / 2.0f * (float)(M_PI / 180.0);
++		for (uint32_t i = 0; i < 2; i++) {
++			rh->base.hmd->distortion.fov[i] = (struct xrt_fov){
++			    .angle_left = -half,
++			    .angle_right = half,
++			    .angle_up = half,
++			    .angle_down = -half,
++			};
++		}
++		rh->base.hmd->distortion.models = XRT_DISTORTION_MODEL_COMPUTE;
++		rh->base.hmd->distortion.preferred = XRT_DISTORTION_MODEL_COMPUTE;
++		rh->base.compute_distortion = r_hmd_compute_even_angles;
++		u_distortion_mesh_fill_in_compute(&rh->base);
++	} else {
++		u_distortion_mesh_set_none(&rh->base);
++	}
+ 
+ 	// Setup variable tracker.
+ 	u_var_add_root(rh, rh->base.str, true);

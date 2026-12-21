@@ -12,12 +12,15 @@ local STALE_SECONDS = 1       -- the app repeats itself, so silence means it sto
 local RETRY_SECONDS = 2
 local MAX_ANGLE = 1440
 local MAX_TILT = 89           -- any further and up turns into down
+local MAX_SHIFT = 0.6         -- meters the eyes may move, head and body together
 
 -- One socket and one angle however many camera contexts the game creates.
 local udp = nil
 local nextBind = 0
 local angle = 0
 local tilt = 0
+-- How far the eyes move as the head turns on the neck and the body leans: right, forward, up.
+local shift = vec3(0, 0, 0)
 local lastHeard = 0
 
 local function listen(now)
@@ -39,15 +42,26 @@ local function receive(now)
   while true do
     local message = udp:receive()
     if not message then break end
-    local turnText, tiltText = message:match("^(%S+) (%S+)$")
-    local turnValue, tiltValue = tonumber(turnText), tonumber(tiltText)
-    if turnValue and tiltValue and turnValue == turnValue and tiltValue == tiltValue then
-      angle = clamp(turnValue, -MAX_ANGLE, MAX_ANGLE)
-      tilt = clamp(tiltValue, -MAX_TILT, MAX_TILT)
+    -- "turn tilt", or "turn tilt right forward up" with the eyes' movement.
+    local values = {}
+    for word in message:gmatch("%S+") do
+      local value = tonumber(word)
+      if not value or value ~= value then values = nil break end
+      values[#values + 1] = value
+    end
+    if values and (#values == 2 or #values == 5) then
+      angle = clamp(values[1], -MAX_ANGLE, MAX_ANGLE)
+      tilt = clamp(values[2], -MAX_TILT, MAX_TILT)
+      if #values == 5 then
+        shift = vec3(clamp(values[3], -MAX_SHIFT, MAX_SHIFT), clamp(values[4], -MAX_SHIFT, MAX_SHIFT),
+                     clamp(values[5], -MAX_SHIFT, MAX_SHIFT))
+      else
+        shift = vec3(0, 0, 0)
+      end
       lastHeard = now
     end
   end
-  if now - lastHeard > STALE_SECONDS then angle, tilt = 0, 0 end
+  if now - lastHeard > STALE_SECONDS then angle, tilt, shift = 0, 0, vec3(0, 0, 0) end
 end
 
 function C:init()
@@ -61,6 +75,8 @@ function C:update(data)
   if data.openxrSessionRunning then return end
   receive(socket.gettime())
   if angle ~= 0 or tilt ~= 0 then
+    -- The eyes move first, measured from the unturned view: right, forward, up.
+    data.res.pos = data.res.pos + data.res.rot * shift
     -- Around the world's vertical, like a head turning: around the camera's own up axis, a
     -- camera that looks down would tilt the horizon. Positive is to the right.
     -- The tilt goes last, around the camera's own right, so the horizon stays level whichever

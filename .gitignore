@@ -5,3 +5,5 @@ certs/
 build-dir/
 .flatpak-builder/
 repo/
+openxr-runtime/
+dist/
