@@ -16,7 +16,8 @@ if [ "$ID" != steamrt ]; then
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update
 	apt-get install -y --no-install-recommends ca-certificates wget patch build-essential \
-		cmake ninja-build pkg-config python3 glslang-tools libvulkan-dev libgl-dev libx11-dev
+		cmake ninja-build pkg-config python3 glslang-tools libvulkan-dev libgl-dev libx11-dev \
+		libglx-dev libopengl-dev libudev-dev
 fi
 
 ROOT=$(pwd)
