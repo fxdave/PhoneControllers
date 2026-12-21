@@ -1667,6 +1667,7 @@ function connect() {
     setStatus("online", "connected");
     lastSent = "";
     sendHello();
+    vr.connected();
   });
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
@@ -1675,6 +1676,7 @@ function connect() {
     // The PC app's button; the PC already put the game's camera back.
     if (message.lookCenter) centerLook(false);
     if (message.ff) Object.assign(feedback, message.ff);
+    if (message.vr) vr.message(message.vr);
     if (message.game) {
       game.packet = message.game;
       game.time = performance.now();
@@ -1730,7 +1732,7 @@ function checkVersion(version) {
 }
 
 function reloadWhenIdle() {
-  if (!updatePending || touches.size || dialog.open || editor.active) return;
+  if (!updatePending || touches.size || dialog.open || editor.active || vr.active) return;
   updatePending = false;
   try {
     sessionStorage.setItem(RESTORE_FULLSCREEN_KEY, document.fullscreenElement ? "1" : "");
@@ -1773,10 +1775,11 @@ function encodeState() {
   if (controls.paddles || controls.buttons || controls.lever || controls.shifter) {
     message.k = state.buttons | (state.shiftBits || 0);
   }
-  const yaw = lookYaw();
+  // In VR the headset turns the view; looking around on top would turn it twice.
+  const yaw = vr.active ? null : lookYaw();
   // Finer than a degree: the PC may multiply this several times over.
   if (yaw !== null) message.l = Number(yaw.toFixed(2));
-  const nod = lookPitch();
+  const nod = vr.active ? null : lookPitch();
   if (nod !== null) message.n = Number(nod.toFixed(2));
   message.r = raw;
   return JSON.stringify(message);

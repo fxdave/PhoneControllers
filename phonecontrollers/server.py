@@ -27,6 +27,7 @@ from .device import (
     parse_state,
 )
 from .outgauge import OutGaugeProtocol
+from .vr import Vr
 from .watch import OpenWatcher, device_nodes, programs_using
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -171,8 +172,9 @@ class Phone:
 
 class Server:
     """on_event(kind, data) reports what happens, for the desktop app: "status", "log",
-    "error", "phones", "programs", "monitor", "game", and "set" (a phone changed a setting;
-    the receiver stores it and calls set_config). It is called on the server's loop."""
+    "error", "phones", "programs", "monitor", "game", "vr" (how the headset stands), and "set"
+    (a phone changed a setting; the receiver stores it and calls set_config). It is called on
+    the server's loop."""
 
     def __init__(self, config: dict, on_event=None):
         self.config = config
@@ -200,6 +202,7 @@ class Server:
         self._wobble = OPENTRACK_WOBBLE
         self._looked_by_position = False
         self._programs_task: asyncio.Future | None = None
+        self.vr = Vr(self.log, lambda text: self.on_event("vr", text), data_dir() / "monado.log")
         self._programs_dirty = False
 
     # ---------- reporting ----------
@@ -236,6 +239,8 @@ class Server:
         if self.wheel:
             self.wheel.set_curves(config["curves"]["post"])
         asyncio.ensure_future(self.send_all({"config": settings.for_phones(config)}))
+        if self.status.get("running"):
+            asyncio.ensure_future(self.vr.apply(config["vr"]))
         asyncio.ensure_future(self.keep_awake())
 
     # ---------- the device ----------
@@ -387,6 +392,9 @@ class Server:
                     if "set" in data:
                         self.phone_setting(phone, data["set"])
                         continue
+                    if isinstance(data.get("vr"), dict):
+                        await self.vr.handle(ws, phone.address, data["vr"])
+                        continue
                     if "lookCenter" in data:
                         self.look_center()
                         continue
@@ -412,6 +420,7 @@ class Server:
                     self.resync()
         finally:
             self.phones.pop(ws, None)
+            self.vr.drop(ws)
             # Never leave the throttle stuck down when the phone drops off.
             self.wheel.remove(ws)
             self.log(f"phone disconnected: {phone.address}")
@@ -666,6 +675,10 @@ class Server:
             self.status = {"running": True, "http": http_url, "https": https_url,
                            "device": device.device.path, "address": address}
             self.on_event("status", self.status)
+            # Steam's launch option may name it before the headset was ever on.
+            with contextlib.suppress(OSError):
+                self.vr.write_launcher()
+            await self.vr.apply(self.config["vr"])
             await stop.wait()
         finally:
             if self._programs_task:
@@ -673,6 +686,8 @@ class Server:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            self.status = {"running": False}
+            await self.vr.close()
             for handle in self._resync_handles:
                 handle.cancel()
             if watcher:

@@ -97,6 +97,17 @@ DEFAULTS = {
                                    # "opentrack" (Virtual Driving School) or
                                    # "position" (X/Y axes to bind in the game)
     },
+    "vr": {
+        "enabled": False,          # run Monado, so VR games can use the phone as the headset
+        "fps": 60,                 # pictures per second sent to the phone
+        "view": 110,               # degrees in the pictures; the phone shows 85, the rest is
+                                   # for turning the head before the next one arrives
+        "size": 720,               # height of the pictures sent, they are drawn in 1080
+        "mbps": 12,                # video data, megabits per second
+        "eyes": 42,                # between the middles of the two pictures, % of the screen
+        "bend": 100,               # how strongly to undo the lenses' bending, % of Cardboard v2's
+        "zoom": 100,               # size of the world, %
+    },
     "server": {
         "port": 8765,
         "httpsPort": 8766,
@@ -125,6 +136,13 @@ LIMITS = {
     ("look", "nodGain"): (0.5, 8),
     ("look", "smoothing"): (0, 200),
     ("look", "lean"): (0, 60),
+    ("vr", "fps"): (15, 120),
+    ("vr", "view"): (90, 120),
+    ("vr", "size"): (360, 1080),
+    ("vr", "mbps"): (2, 150),
+    ("vr", "eyes"): (30, 60),
+    ("vr", "bend"): (0, 200),
+    ("vr", "zoom"): (60, 150),
     ("server", "port"): (1, 65535),
     ("server", "httpsPort"): (1, 65535),
     ("server", "outgaugePort"): (1, 65535),
@@ -213,7 +231,9 @@ def save(config: dict, path: Path | None = None) -> None:
 
 # Settings a phone may change itself (the quick switch in the wheel's hub), with their values.
 BOOL = object()
-PHONE_SETTABLE = {("wheel", "steerMode"): STEER_MODES, ("look", "enabled"): BOOL}
+PHONE_SETTABLE = {("wheel", "steerMode"): STEER_MODES, ("look", "enabled"): BOOL,
+                  ("vr", "enabled"): BOOL, ("vr", "eyes"): range(30, 61),
+                  ("vr", "bend"): range(0, 201), ("vr", "zoom"): range(60, 151)}
 
 
 def phone_change(request) -> tuple[tuple, object] | None:

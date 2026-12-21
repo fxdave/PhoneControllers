@@ -4,6 +4,8 @@ part of it opens a focused page with the main choices up top and fine-tuning tuc
 import asyncio
 import copy
 import os
+import shlex
+import shutil
 import sys
 import threading
 import traceback
@@ -20,7 +22,8 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import config as settings  # noqa: E402
 from . import curves, games  # noqa: E402
-from .server import Server  # noqa: E402
+from .server import Server, data_dir  # noqa: E402
+from .vr import BROWSER, DEMO, GAME_LAUNCHER, write_game_launcher  # noqa: E402
 from .widgets import (  # noqa: E402
     PEDAL_COLORS, PEDAL_NAMES, CardRow, Cockpit, CurveEditor, ForceGauge, ModeCard,
     PedalGauge, PresetPicker, QrCode, RotationDial, draw_camera, draw_gyro, draw_hold,
@@ -178,7 +181,7 @@ class Window(Adw.ApplicationWindow):
         self.nav.add(self.build_home())
         for page in (self.build_steering(), *(self.build_pedal(key) for key in "tbc"),
                      self.build_feedback(), self.build_buttons(), self.build_look(),
-                     self.build_connection(),
+                     self.build_vr(), self.build_connection(),
                      self.build_log()):
             self.nav.add(page)
 
@@ -306,6 +309,7 @@ class Window(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("Buttons & levers", "win.open::buttons")
         menu.append("Look around", "win.open::look")
+        menu.append("VR headset", "win.open::vr")
         menu.append("Connection", "win.open::connection")
         menu.append("Log", "win.open::log")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
@@ -335,7 +339,8 @@ class Window(Adw.ApplicationWindow):
                             halign=Gtk.Align.CENTER)
         for label, tag in (("Steering", "steering"), ("Gas", "pedal-t"), ("Brake", "pedal-b"),
                            ("Clutch", "pedal-c"), ("Force feedback", "feedback"),
-                           ("Buttons & levers", "buttons"), ("Look around", "look")):
+                           ("Buttons & levers", "buttons"), ("Look around", "look"),
+                           ("VR headset", "vr")):
             parts.append(pill(label, lambda tag=tag: self.open_page(tag)))
         parts.set_margin_bottom(12)
         cockpit_box = section(self.cockpit, parts, spacing=6)
@@ -801,6 +806,78 @@ class Window(Adw.ApplicationWindow):
                         "(ABS_GAS) the nod, full at 85°.")
         return self.page("look", "Look around", intro, main, feel, games)
 
+    # ---------- VR headset ----------
+
+    def build_vr(self) -> Adw.NavigationPage:
+        intro = caption("The phone as a VR headset, in a holder with lenses. VR games that use "
+                        "OpenXR draw for it, and the phone shows the picture and turns the view. "
+                        "Tap VR at the top of the phone's page.")
+        main = Adw.PreferencesGroup()
+        main.add(self.switch(("vr", "enabled"), "Phone as a VR headset",
+                             "Turn it on before starting the game. Tapping VR on the phone "
+                             "does it too"))
+        self.vr_row = Adw.ActionRow(title="Now", subtitle="Off")
+        main.add(self.vr_row)
+        demo = Adw.ActionRow(title="3D demo",
+                             subtitle="Something to look at without a game")
+        demo.add_suffix(pill("Start or stop", lambda: self.app.runner.call(
+            lambda server: asyncio.ensure_future(server.vr.toggle_demo()))))
+        # Only what is installed: the browser needs the one from shell.nix.
+        if shutil.which(DEMO):
+            main.add(demo)
+        browser = Adw.ActionRow(title="VR browser",
+                                subtitle="Google Chrome, for websites with an Enter VR button")
+        browser.add_suffix(pill("Open VR browser", self.open_vr_browser))
+        if shutil.which(BROWSER):
+            main.add(browser)
+        games = Adw.ActionRow(title="Steam games",
+                              subtitle="Paste this once into the game's Properties, Launch Options")
+        games.add_suffix(pill("Copy launch option", self.copy_launch_option))
+        main.add(games)
+        video = Adw.PreferencesGroup(title="Video")
+        video.add(self.choice(("vr", "size"), "Picture size",
+                              "Smaller reaches the phone sooner, larger is sharper",
+                              [(540, "Small (960×540)"), (720, "Medium (1280×720)"),
+                               (900, "Large (1600×900)"), (1080, "Full (1920×1080)")]))
+        video.add(self.spin(("vr", "view"), "Degrees around you",
+                            "More leaves fewer smears at the edges in fast turns, less is "
+                            "sharper. Applies after switching the headset off and on, with the "
+                            "game closed", 90, 120, 5))
+        video.add(self.spin(("vr", "fps"), "Pictures per second", "", 15, 120, 5))
+        video.add(self.spin(("vr", "mbps"), "Megabits per second",
+                            "Less if the picture stutters, more if it looks blocky", 2, 150, 1))
+        lenses = Adw.PreferencesGroup(title="Lenses", description="The phone shows a grid while "
+                                                                  "you change these")
+        lenses.add(self.spin(("vr", "eyes"), "Eye distance",
+                             "Between the two pictures, in % of the screen's width. Less if you "
+                             "see double because they are too far apart", 30, 60, 1))
+        lenses.add(self.spin(("vr", "bend"), "Lens bend",
+                             "Until the grid's lines look straight. Less if they bulge outwards, "
+                             "more if they curve in towards the middle", 0, 200, 5))
+        lenses.add(self.spin(("vr", "zoom"), "Zoom",
+                             "Until the world stands still when you turn your head. More if it "
+                             "moves along with you, less if it moves against you", 60, 150, 2))
+        return self.page("vr", "VR headset", intro, main, lenses, video)
+
+    def copy_launch_option(self) -> None:
+        launcher = data_dir() / GAME_LAUNCHER
+        # It has to exist before Steam starts a game with it.
+        try:
+            write_game_launcher(launcher, shutil.which("monado-service"))
+        except OSError as error:
+            self.toast(f"Can't write {launcher}: {error.strerror}")
+            return
+        option = f"{shlex.quote(str(launcher))} %command%"
+        self.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(option))
+        self.toast("Launch option copied")
+
+    def open_vr_browser(self) -> None:
+        self.change(("vr", "enabled"), True)
+        self.app.runner.call(lambda server: asyncio.ensure_future(server.vr.open_browser()))
+
+    def show_vr(self, text: str) -> None:
+        self.vr_row.set_subtitle(GLib.markup_escape_text(text))
+
     # ---------- pedals ----------
 
     def build_pedal(self, key: str) -> Adw.NavigationPage:
@@ -1099,6 +1176,8 @@ class App(Adw.Application):
             window.show_monitor(data)
         elif kind == "game":
             window.show_game(data)
+        elif kind == "vr":
+            window.show_vr(data)
         elif kind == "set":
             # A phone's quick switch: store it like any change made here.
             window.change(tuple(data["path"]), data["value"])

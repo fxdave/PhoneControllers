@@ -15,6 +15,15 @@ export DEPLOY_PYTHON=1
 export DEPLOY_GTK=1 GTK_DIR=gtk-4.0
 export STARTUPWMCLASS=$APP_ID
 export GTK_CLASS_FIX=1
+# The phone as a VR headset: Monado draws with Vulkan, and the video goes out through GStreamer.
+export DEPLOY_VULKAN=1
+export DEPLOY_GSTREAMER=1
+
+if [ ! -f openxr-runtime/libopenxr_monado.so ]; then
+	echo "openxr-runtime/libopenxr_monado.so is missing: run appimage/build-openxr-runtime.sh" \
+		"first, in the container its comment names" >&2
+	exit 1
+fi
 
 # Install the app system-wide first so quick-sharun can trace it like a packaged app.
 install -d /usr/share/phone-controllers
@@ -39,10 +48,17 @@ quick-sharun \
 	/usr/lib/libgtk-4.so* \
 	"$PYDIR"/lib-dynload/_ssl.*.so \
 	"$PYDIR"/lib-dynload/_hashlib.*.so \
+	/usr/bin/monado-service \
+	$(pacman -Qlq gst-python | grep "\.so$") \
 	$(pacman -Qlq $(pacman -Qq | grep '^python-') | grep "^$PYDIR/site-packages/.*\.so$") \
 	/usr/share/phone-controllers
 
 mkdir -p ./AppDir/share/metainfo
 cp -v /usr/share/metainfo/$APP_ID.metainfo.xml ./AppDir/share/metainfo/
+
+# The OpenXR runtime library games load. They run outside the AppImage, so the app copies it out
+# (vr.py), and there it uses the system's libraries: it is added as built, after quick-sharun,
+# and built by build-openxr-runtime.sh with an older C library than this container's.
+install -Dm644 openxr-runtime/libopenxr_monado.so -t ./AppDir/share/phone-controllers/openxr
 
 quick-sharun --make-appimage

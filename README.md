@@ -108,6 +108,32 @@ In other games, set **Send to the game by** to **Joystick X/Y axes** and bind th
 axes yourself in the game's controls: X is the camera turn (full at 180°), Y the nod (full at
 85°).
 
+### The phone as a VR headset (experimental)
+
+Put the phone in a Cardboard-style holder with lenses, and VR games that use OpenXR draw for
+it: the PC renders the picture, the phone shows it and turns the view with your head.
+
+The AppImage brings everything it needs. The Flatpak doesn't have it yet. Run from source, it
+needs:
+
+- **Monado 25.1 with this repository's two patches** (`patches/`): one hands the pictures to
+  the app, the other draws a wider view for turning the head. An unpatched Monado won't work,
+  and the app says so instead of starting it.
+- **GStreamer** with its base, good, bad and ugly plugins, and its Python bindings.
+- Optionally `xrgears` for the 3D demo, and on NixOS the `vr-browser` from `shell.nix` for
+  websites with an Enter VR button.
+
+On NixOS, `nix-shell` brings all of it. Then:
+
+1. Open **VR headset** in the app's menu and switch it on, before starting the game.
+2. On the phone, open the **https** address and tap **VR**. Tap the screen to set straight ahead.
+3. For a Steam game, press **Copy launch option** and paste it into the game's **Properties →
+   Launch Options**. It only changes anything while the headset is on.
+4. Set **Eye distance**, **Lens bend** and **Zoom** with the buttons at the bottom of the
+   phone's screen until the grid looks straight and the world stays still as you turn.
+
+One phone at a time can be the headset.
+
 ### If the app can't create the wheel
 
 It needs access to `/dev/uinput`, which most desktop distros already give you. If not:

@@ -21,6 +21,7 @@
       <span class="spacer"></span>
       <button class="tool" id="level" type="button" hidden>Set tilt neutral</button>
       <button class="tool" id="recenter" type="button">Center</button>
+      <button class="tool" id="open-vr" type="button">VR</button>
       <button class="tool" id="open-settings" type="button">Settings</button>
       <button class="tool" id="fullscreen" type="button">Fullscreen</button>
     </header>
@@ -94,6 +95,18 @@
       <div id="layout-editor" hidden></div>
     </div>
   </main>
+
+  <!-- Covers everything while the phone is worn as a VR headset. -->
+  <div id="vr" hidden>
+    <canvas id="vr-canvas"></canvas>
+    <span id="vr-note"></span>
+    <div id="vr-eyes">
+      <button class="tool" id="vr-closer" type="button" aria-label="Less">&minus;</button>
+      <button class="tool" id="vr-distance" type="button" title="Next setting"></button>
+      <button class="tool" id="vr-apart" type="button" aria-label="More">+</button>
+    </div>
+    <button class="tool" id="vr-close" type="button">Leave VR</button>
+  </div>
 
   <dialog id="settings">
     <form method="dialog">
@@ -214,6 +227,7 @@
   </dialog>
 
   <script src="/static/curves.js"></script>
+  <script src="/static/vr.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
